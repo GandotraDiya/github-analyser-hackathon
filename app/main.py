@@ -17,7 +17,12 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Repo Analysis Microservice",
-    description="Pluggable GitHub repo analysis — Vertex AI Gemini, Firestore.",
+    description=(
+        "GitHub repository analysis for hackathon submissions. "
+        "Send `evaluation` to select categories and AND/OR rules (see POST /analyze examples). "
+        "Omit `evaluation` to run the original V1 metrics. "
+        "Category ids are listed at GET /categories."
+    ),
     version=__version__,
     lifespan=lifespan,
 )

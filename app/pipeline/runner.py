@@ -84,7 +84,7 @@ async def run_pipeline(job_id: str, *, execution_id: str | None = None) -> None:
             return
 
         fetch_started = time.perf_counter()
-        snapshot = await gh.fetch_snapshot(job.github_url)
+        snapshot = await gh.fetch_snapshot(job.github_url, github_ref=job.github_ref)
         await asyncio.to_thread(store.update, job_id, commit_sha=snapshot.ref.commit_sha)
 
         ai_deps, agent_deps = scan_manifests(snapshot.package_manifests)
@@ -108,6 +108,7 @@ async def run_pipeline(job_id: str, *, execution_id: str | None = None) -> None:
             submission_context=submission_context,
             request_scoring=request_scoring,
             llm=llm,
+            evaluation=job.evaluation,
             fetch_ms=fetch_ms,
             started_at=started,
         )

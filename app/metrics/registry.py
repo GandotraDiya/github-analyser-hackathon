@@ -3,10 +3,17 @@ from __future__ import annotations
 from app.metrics.agent_analysis import AgentAnalysisMetric
 from app.metrics.ai_usage import AiUsageMetric
 from app.metrics.base import Metric
+from app.metrics.code_quality import CodeQualityMetric
+from app.metrics.database_integration import DatabaseIntegrationMetric
+from app.metrics.devops import DevopsMetric
+from app.metrics.documentation import DocumentationMetric
 from app.metrics.frontend_backend import FrontendBackendMetric
 from app.metrics.fullstack import FullstackMetric
+from app.metrics.performance_signals import PerformanceSignalsMetric
 from app.metrics.repo_health import RepoHealthMetric
+from app.metrics.security_review import SecurityReviewMetric
 from app.metrics.solution_fit import SolutionFitMetric
+from app.metrics.testing_reliability import TestingReliabilityMetric
 
 _REGISTRY: dict[str, Metric] = {}
 
@@ -25,6 +32,13 @@ def init_registry() -> None:
         AiUsageMetric(),
         AgentAnalysisMetric(),
         SolutionFitMetric(),
+        DatabaseIntegrationMetric(),
+        DevopsMetric(),
+        SecurityReviewMetric(),
+        TestingReliabilityMetric(),
+        CodeQualityMetric(),
+        PerformanceSignalsMetric(),
+        DocumentationMetric(),
     ):
         _register(metric)
 
@@ -45,15 +59,29 @@ def default_metric_names() -> list[str]:
     return [m.name for m in _REGISTRY.values() if not m.always_on]
 
 
-def resolve_requested(metrics: list[str] | None) -> list[str]:
-    """Hardcoded: always evaluate every selectable metric (+ always-on). Request list is ignored."""
-    del metrics  # reserved for future selective evaluation
+# V1 clients omit an evaluation profile and still receive this set, not later categories.
+_V1_METRICS = (
+    "repo_health",
+    "fullstack",
+    "frontend_backend",
+    "ai_usage",
+    "agent_analysis",
+    "solution_fit",
+)
+
+
+def resolve_requested(metrics: list[str] | None, evaluation: dict | None = None) -> list[str]:
+    """V1 ignores the request list. A profile runs only the metrics its categories need."""
+    del metrics
     init_registry()
-    always = [m.name for m in _REGISTRY.values() if m.always_on]
-    chosen = list(default_metric_names())
-    for name in always:
-        if name not in chosen:
-            chosen.append(name)
+    if evaluation:
+        from app.evaluation.categories import metrics_for_categories
+
+        chosen = metrics_for_categories(list(evaluation.get("categories") or []))
+    else:
+        chosen = [name for name in _V1_METRICS if name in _REGISTRY]
+    if "repo_health" not in chosen:
+        chosen.append("repo_health")
     return chosen
 
 

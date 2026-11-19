@@ -116,6 +116,7 @@ class GithubClient:
         self,
         github_url: str,
         *,
+        github_ref: str | None = None,
         extra_paths: list[str] | None = None,
         max_file_kb: int = 80,
     ) -> RepoSnapshot:
@@ -123,10 +124,21 @@ class GithubClient:
         async with httpx.AsyncClient(headers=self._headers, timeout=60.0, follow_redirects=True) as client:
             repo = await self._get(client, f"/repos/{ref.owner}/{ref.name}")
             ref.default_branch = repo.get("default_branch") or "main"
-            branch = await self._get(
-                client, f"/repos/{ref.owner}/{ref.name}/branches/{ref.default_branch}"
-            )
-            ref.commit_sha = branch["commit"]["sha"]
+            target = (github_ref or "").strip() or ref.default_branch
+            if re.fullmatch(r"[0-9a-fA-F]{40}", target):
+                ref.commit_sha = target
+            else:
+                try:
+                    branch = await self._get(
+                        client, f"/repos/{ref.owner}/{ref.name}/branches/{target}"
+                    )
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code == 404:
+                        raise RuntimeError(f"git ref not found: {target}") from exc
+                    raise
+                ref.commit_sha = branch["commit"]["sha"]
+                if github_ref:
+                    ref.default_branch = target
 
             tree_resp, commits, contributors = await self._fetch_repo_metadata(client, ref)
 
@@ -187,6 +199,7 @@ class GithubClient:
             f"/repos/{ref.owner}/{ref.name}/commits",
             per_page=100,
             max_pages=2,
+            sha=ref.commit_sha,
         )
         contributors_coro = self._paginate(
             client,
@@ -277,10 +290,11 @@ class GithubClient:
         *,
         per_page: int = 100,
         max_pages: int = 2,
+        **params: Any,
     ) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         for page in range(1, max_pages + 1):
-            batch = await self._get(client, path, per_page=per_page, page=page)
+            batch = await self._get(client, path, per_page=per_page, page=page, **params)
             if not isinstance(batch, list) or not batch:
                 break
             items.extend(batch)

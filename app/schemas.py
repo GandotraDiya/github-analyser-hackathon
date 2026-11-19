@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.evaluation.categories import category_ids
 from app.github.validation import (
     InvalidGithubUrlError,
     UnsupportedGithubUrlError,
@@ -36,6 +38,157 @@ class AiEvidenceScoringConfig(BaseModel):
 class ScoringConfig(BaseModel):
     rubrics: list[RubricDefinition] | None = None
     ai_evidence: AiEvidenceScoringConfig | None = None
+
+
+class LogicExpr(BaseModel):
+    """A category leaf, or a nested `and` / `or` group. Not both."""
+
+    op: Literal["and", "or"] | None = Field(
+        default=None,
+        description="Set on a group. Omit on a leaf that only has `category`.",
+    )
+    args: list["LogicExpr"] | None = Field(
+        default=None,
+        description="Child rules. Required when `op` is set.",
+    )
+    category: str | None = Field(
+        default=None,
+        description="Selected category id. Required on a leaf.",
+    )
+
+    @model_validator(mode="after")
+    def _shape(self) -> "LogicExpr":
+        has_category = bool(self.category)
+        has_group = self.op is not None
+        if has_category == has_group:
+            raise ValueError("logic node must be a category leaf or an and/or group")
+        if has_group and not self.args:
+            raise ValueError("logic group requires args")
+        if has_category and self.args:
+            raise ValueError("category leaf cannot include args")
+        return self
+
+
+class CheckWeight(BaseModel):
+    id: str
+    mandatory: bool = False
+    weight: float = Field(default=1, ge=0)
+
+
+class CategoryScore(BaseModel):
+    id: str
+    weight: float = Field(default=10, ge=0)
+    checks: list[CheckWeight] | None = None
+
+
+class EvaluationScoring(BaseModel):
+    categories: list[CategoryScore] | None = None
+    min_score: float | None = Field(default=None, ge=0)
+
+
+class EvaluationProfile(BaseModel):
+    """Versioned hackathon rubric. The caller stores it. The result echoes id, version, and hash."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "id": "ai-fullstack",
+                "version": 1,
+                "theme": "Agents for students",
+                "problem_statement": "Help students plan study sessions from course materials.",
+                "claims": ["Full-stack application", "Two active agents"],
+                "categories": ["ai_integration", "ai_agents", "frontend", "backend"],
+                "mandatory_categories": ["ai_integration"],
+                "logic": {
+                    "op": "and",
+                    "args": [
+                        {
+                            "op": "or",
+                            "args": [
+                                {"category": "ai_integration"},
+                                {"category": "ai_agents"},
+                            ],
+                        },
+                        {
+                            "op": "and",
+                            "args": [
+                                {"category": "frontend"},
+                                {"category": "backend"},
+                            ],
+                        },
+                    ],
+                },
+            }
+        }
+    )
+
+    id: str = Field(default="custom", description="Profile name stored by the hackathon app.")
+    version: int = Field(default=1, ge=1, description="Profile version. Echoed on the job result.")
+    theme: str | None = Field(default=None, description="Hackathon theme. Used by problem_alignment.")
+    problem_statement: str | None = Field(
+        default=None,
+        description="Problem the repository should address. Used by problem_alignment.",
+    )
+    expected_features: list[str] | None = Field(
+        default=None,
+        description="Features the implementation should contain.",
+    )
+    claims: list[str] | None = Field(
+        default=None,
+        description="Participant claims compared with category results. Unmapped claims are unable_to_verify.",
+    )
+    categories: list[str] = Field(
+        min_length=1,
+        description="Ids from GET /categories. Only these categories are scored.",
+        json_schema_extra={"examples": [["ai_integration", "frontend", "backend"]]},
+    )
+    mandatory_categories: list[str] = Field(
+        default_factory=list,
+        description="Selected categories that an OR group cannot bypass.",
+    )
+    logic: LogicExpr | None = Field(
+        default=None,
+        description="Nested and/or tree. Omit to require every selected category (AND).",
+    )
+    scoring: EvaluationScoring | None = Field(
+        default=None,
+        description="Optional category and check weights. Omitted checks use equal weight.",
+    )
+
+    @model_validator(mode="after")
+    def _known_categories(self) -> "EvaluationProfile":
+        known = set(category_ids())
+        unknown = [name for name in self.categories if name not in known]
+        if unknown:
+            raise ValueError(f"unknown categories: {', '.join(unknown)}")
+        extra = [name for name in self.mandatory_categories if name not in self.categories]
+        if extra:
+            raise ValueError("mandatory_categories must also be selected")
+        if self.logic is not None:
+            missing = [
+                name
+                for name in _logic_categories(self.logic)
+                if name not in self.categories
+            ]
+            if missing:
+                raise ValueError(
+                    "logic references unselected categories: " + ", ".join(missing)
+                )
+        return self
+
+
+def _logic_categories(node: LogicExpr) -> list[str]:
+    if node.category:
+        return [node.category]
+    found: list[str] = []
+    for child in node.args or []:
+        for name in _logic_categories(child):
+            if name not in found:
+                found.append(name)
+    return found
+
+
+LogicExpr.model_rebuild()
 
 
 class SubmissionContext(BaseModel):
@@ -83,30 +236,57 @@ class AnalyzeOptions(BaseModel):
     scoring: ScoringConfig | None = None
 
 
-class AnalyzeRequest(BaseModel):
-    model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
-                "github_url": "https://github.com/owner/repo",
-                "context": {
-                    "provided_context": (
-                        "This project is a multi-agent LangGraph study planner that uses RAG over "
-                        "course materials and Gemini to help students build personalized study schedules."
-                    ),
-                    "rubrics": ["Uses an LLM", "Has real agent orchestration", "Full-stack demo"],
-                },
-            }
-        }
-    )
+ANALYZE_V2_EXAMPLE: dict[str, Any] = {
+    "github_url": "https://github.com/fossasia/visdom",
+    "github_ref": "master",
+    "evaluation": {
+        "id": "ai-fullstack",
+        "version": 1,
+        "theme": "Live visualization for machine learning",
+        "problem_statement": "Plot training metrics in a web dashboard.",
+        "claims": ["Full-stack application"],
+        "categories": ["ai_integration", "frontend", "backend", "fullstack", "documentation"],
+        "logic": {
+            "op": "and",
+            "args": [
+                {"category": "frontend"},
+                {"category": "backend"},
+            ],
+        },
+    },
+}
 
-    github_url: str
-    context: SubmissionContext = Field(
-        ...,
-        description="Required — includes `provided_context` paragraph for solution fit evaluation.",
+ANALYZE_V1_EXAMPLE: dict[str, Any] = {
+    "github_url": "https://github.com/owner/repo",
+    "context": {
+        "provided_context": (
+            "This project is a multi-agent LangGraph study planner that uses RAG over "
+            "course materials and Gemini to help students build personalized study schedules."
+        ),
+        "rubrics": ["Uses an LLM", "Has real agent orchestration", "Full-stack demo"],
+    },
+}
+
+
+class AnalyzeRequest(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"example": ANALYZE_V2_EXAMPLE})
+
+    github_url: str = Field(description="https://github.com/owner/repo. Pull request URLs are rejected.")
+    github_ref: str | None = Field(
+        default=None,
+        description="Optional branch name or 40-character commit SHA. Defaults to the repository default branch.",
+    )
+    evaluation: EvaluationProfile | None = Field(
+        default=None,
+        description="V2 profile. When set, only its categories run and context may be omitted.",
+    )
+    context: SubmissionContext | None = Field(
+        default=None,
+        description="Required when evaluation is omitted. Optional for a V2 profile.",
     )
     metrics: list[str] | None = Field(
         default=None,
-        description="Ignored for now — all metrics are always evaluated.",
+        description="Ignored. V1 runs the original metrics. A V2 profile selects metrics from its categories.",
     )
     options: AnalyzeOptions | None = None
 
@@ -129,6 +309,26 @@ class AnalyzeRequest(BaseModel):
                 )
         return data
 
+    @model_validator(mode="after")
+    def _context_or_profile(self) -> "AnalyzeRequest":
+        if self.evaluation is None:
+            text = ""
+            if self.context is not None:
+                text = (self.context.provided_context or "").strip()
+            if not text:
+                raise ValueError("context.provided_context must be a non-empty string")
+        if self.github_ref:
+            ref = self.github_ref.strip()
+            if (
+                len(ref) > 128
+                or ref.startswith("/")
+                or ".." in ref
+                or not re.fullmatch(r"[A-Za-z0-9._/\-]+", ref)
+            ):
+                raise ValueError("github_ref must be a branch name or commit SHA")
+            self.github_ref = ref
+        return self
+
     @field_validator("github_url")
     @classmethod
     def validate_github_url(cls, v: str) -> str:
@@ -141,6 +341,10 @@ class AnalyzeRequest(BaseModel):
 
 
 class BatchAnalyzeRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={"example": {"items": [ANALYZE_V2_EXAMPLE]}}
+    )
+
     items: list[AnalyzeRequest]
 
 
@@ -231,7 +435,29 @@ class AnalysisResult(BaseModel):
                 "agents": {"classification": "NO_AGENT"},
                 "solution_fit": {"implementation_matches_claim": True},
                 "metrics": {},
-                "scoring": {"total_score": 0},
+                "scoring": {"total_score": 0, "profile_id": "ai-fullstack", "profile_version": 1},
+                "evaluation": {
+                    "overall_status": "partially_passed",
+                    "profile": {"id": "ai-fullstack", "version": 1, "hash": "abc123"},
+                    "categories": {
+                        "fullstack": {"status": "fail"},
+                        "ai_agents": {
+                            "status": "partial",
+                            "agents": {
+                                "detected": 4,
+                                "implemented": 3,
+                                "actively_invoked": 2,
+                                "not_invoked": 2,
+                            },
+                        },
+                    },
+                },
+                "logical_evaluation": {
+                    "status": "fail",
+                    "result": False,
+                    "expression": {"op": "and", "args": [{"category": "frontend"}, {"category": "backend"}]},
+                },
+                "claims_verification": {"status": "partially_verified", "claims": []},
                 "evidence": [
                     {
                         "id": "ev_123",
@@ -260,6 +486,18 @@ class AnalysisResult(BaseModel):
     solution_fit: dict[str, Any] = Field(default_factory=dict)
     metrics: dict[str, Any] = Field(default_factory=dict)
     scoring: dict[str, Any] = Field(default_factory=dict)
+    evaluation: dict[str, Any] | None = Field(
+        default=None,
+        description="Present for a V2 profile: per-category checks, agent counts, and profile hash.",
+    )
+    logical_evaluation: dict[str, Any] | None = Field(
+        default=None,
+        description="Result of the AND/OR tree. result is true only when status is pass.",
+    )
+    claims_verification: dict[str, Any] | None = Field(
+        default=None,
+        description="verified, partially_verified, not_verified, or unable_to_verify.",
+    )
     evidence: list[EvidenceRecord] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -296,6 +534,18 @@ class MetricCatalogueEntry(BaseModel):
 
 class MetricsCatalogueResponse(BaseModel):
     metrics: list[MetricCatalogueEntry]
+
+
+class CategoryCatalogueEntry(BaseModel):
+    id: str
+    label: str
+    description: str
+    metrics: list[str]
+    default_checks: list[str]
+
+
+class CategoriesCatalogueResponse(BaseModel):
+    categories: list[CategoryCatalogueEntry]
 
 
 class RubricCatalogueEntry(BaseModel):

@@ -49,6 +49,7 @@ def build_analysis_result(
     gated: bool = False,
     gate_reason: str | None = None,
     timings: dict[str, Any] | None = None,
+    evaluation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the public job result. Legacy keys are preserved."""
     metrics = metrics or {}
@@ -104,6 +105,18 @@ def build_analysis_result(
         payload["verdict"] = verdict
     if analysis is not None:
         payload["analysis"] = analysis
+    if evaluation:
+        payload["evaluation"] = {
+            "profile": evaluation["profile"],
+            "overall_status": evaluation["overall_status"],
+            "categories": evaluation["categories"],
+            "signals": evaluation["signals"],
+            "labels": evaluation["labels"],
+        }
+        payload["logical_evaluation"] = evaluation["logical_evaluation"]
+        payload["claims_verification"] = evaluation["claims_verification"]
+        payload["metadata"]["profile_hash"] = evaluation["profile"]["hash"]
+        payload["metadata"]["profile_version"] = evaluation["profile"]["version"]
     return payload
 
 

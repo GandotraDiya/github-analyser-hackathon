@@ -84,5 +84,8 @@ class RepoHealthMetric(Metric):
             "last_commit": last,
             "contributors": contributors,
             "flag_single_dump": flag_single_dump,
+            "commit_messages_present": any(
+                ((c.get("commit") or {}).get("message") or "").strip() for c in commits
+            ),
         }
         return MetricResult(name=self.name, status="ok", data=data)

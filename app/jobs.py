@@ -55,6 +55,8 @@ class Job:
     metrics_requested: list[str] = field(default_factory=list)
     options: dict[str, Any] = field(default_factory=dict)
     context: dict[str, Any] | None = None
+    evaluation: dict[str, Any] | None = None
+    github_ref: str | None = None
     result: dict[str, Any] | None = None
     error: str | None = None
     commit_sha: str | None = None
@@ -68,6 +70,8 @@ class Job:
             "metrics_requested": self.metrics_requested,
             "options": self.options,
             "context": self.context,
+            "evaluation": self.evaluation,
+            "github_ref": self.github_ref,
             "result": self.result,
             "error": self.error,
             "commit_sha": self.commit_sha,
@@ -84,6 +88,8 @@ class Job:
             metrics_requested=list(data.get("metrics_requested") or []),
             options=dict(data.get("options") or {}),
             context=data.get("context"),
+            evaluation=data.get("evaluation"),
+            github_ref=data.get("github_ref"),
             result=data.get("result"),
             error=data.get("error"),
             commit_sha=data.get("commit_sha"),

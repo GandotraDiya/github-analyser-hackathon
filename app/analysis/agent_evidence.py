@@ -168,6 +168,61 @@ def evidence_needs_semantic(evidence: dict[str, Any] | None) -> bool:
     return bool((evidence or {}).get("needs_semantic"))
 
 
+def count_agents(evidence: dict[str, Any] | None) -> dict[str, Any]:
+    """Split agent totals from static evidence. README and manifest hits are not agents."""
+    items = [item for item in ((evidence or {}).get("items") or []) if isinstance(item, dict)]
+    symbols = [item for item in items if item.get("kind") in {"SYMBOL", "NODE"} and item.get("detail")]
+    detected_rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in symbols:
+        key = (str(item.get("file") or ""), str(item.get("detail") or ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        detected_rows.append(item)
+
+    impl_files = {
+        str(item.get("file"))
+        for item in items
+        if item.get("kind") in {"NODE", "TOOL_REG", "STATE", "TOOL_CALL"} and item.get("file")
+    }
+    call_files = {
+        str(item.get("file"))
+        for item in items
+        if item.get("kind") in {"TOOL_CALL", "INVOKE", "CHAIN"} and item.get("file")
+    }
+    for edge in (evidence or {}).get("call_graph") or []:
+        if isinstance(edge, dict) and edge.get("file"):
+            call_files.add(str(edge["file"]))
+
+    implemented_rows = [
+        item for item in detected_rows if item.get("kind") == "NODE" or str(item.get("file") or "") in impl_files
+    ]
+    invoked_rows = [item for item in implemented_rows if str(item.get("file") or "") in call_files]
+    loops = (evidence or {}).get("orchestration_loops") or []
+    edges = (evidence or {}).get("graph_edges") or [item for item in items if item.get("kind") == "EDGE"]
+    orchestrated = len(invoked_rows) if (loops or edges) else 0
+    detected = len(detected_rows)
+    invoked = len(invoked_rows)
+    return {
+        "detected": detected,
+        "implemented": len(implemented_rows),
+        "actively_invoked": invoked,
+        "orchestrated": orchestrated,
+        "not_invoked": max(0, detected - invoked),
+        "agents": [
+            {
+                "name": str(item.get("detail") or ""),
+                "file": item.get("file"),
+                "line": item.get("line"),
+                "implemented": item in implemented_rows,
+                "invoked": item in invoked_rows,
+            }
+            for item in detected_rows
+        ],
+    }
+
+
 def normalize_agent_judgment(section: dict[str, Any] | None, evidence: dict[str, Any]) -> dict[str, Any]:
     """Map Gemini output onto a classification that must cite evidence IDs."""
     section = section or {}
@@ -184,9 +239,11 @@ def normalize_agent_judgment(section: dict[str, Any] | None, evidence: dict[str,
         raw = "NO_AGENT"
         cited = [item["id"] for item in (evidence.get("items") or []) if str(item.get("kind")) in {"FRAMEWORK", "README", "SYMBOL"}][:6]
     agents = section.get("agents") or []
+    counts = count_agents(evidence)
     return {
         "classification": raw,
-        "agent_count": int(section.get("agent_count") or len(agents)),
+        "agent_count": counts["actively_invoked"],
+        "agent_counts": counts,
         "agents": agents,
         "has_real_orchestration": raw in ORCHESTRATION_CLASSES,
         "confidence": section.get("confidence") or ("high" if raw == "NO_AGENT" else "medium"),

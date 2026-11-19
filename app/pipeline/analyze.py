@@ -21,6 +21,13 @@ PIPELINE_ORDER = [
     "repo_health",
     "fullstack",
     "frontend_backend",
+    "database_integration",
+    "devops",
+    "security_review",
+    "testing_reliability",
+    "code_quality",
+    "performance_signals",
+    "documentation",
     "ai_usage",
     "agent_analysis",
     "solution_fit",
@@ -41,11 +48,15 @@ async def analyze_snapshot(
     submission_context: dict[str, Any],
     request_scoring: dict[str, Any] | None,
     llm: Any,
+    evaluation: dict[str, Any] | None = None,
     fetch_ms: int = 0,
     started_at: float | None = None,
 ) -> dict[str, Any]:
     """Inventory → parse → graphs → AnalysisContext → metrics. One parse per call."""
+    from app.evaluation.report import build_evaluation_report, merge_profile_context
+
     clock = time.perf_counter() if started_at is None else started_at
+    submission_context = merge_profile_context(submission_context, evaluation)
     settings = get_settings()
     ai_deps, agent_deps = scan_manifests(snapshot.package_manifests)
 
@@ -124,6 +135,23 @@ async def analyze_snapshot(
         access=access,
         snapshot=snapshot,
     )
+    evaluation_report = None
+    if evaluation:
+        evaluation_report = build_evaluation_report(
+            results,
+            evaluation,
+            commit_sha=snapshot.ref.commit_sha,
+        )
+        profile_scoring = evaluation_report["scoring"]
+        scoring = {
+            **scoring,
+            "total_score": profile_scoring["total_score"],
+            "max_total_score": profile_scoring["max_total_score"],
+            "rubrics": profile_scoring["rubrics"],
+            "profile_id": evaluation_report["profile"]["id"],
+            "profile_version": evaluation_report["profile"]["version"],
+            "profile_hash": evaluation_report["profile"]["hash"],
+        }
     verdict = EvidenceAggregator().aggregate(metrics=results, code_facts=analysis.code_facts)
     analysis_payload = analysis.code_facts.to_public_dict()
     analysis_payload["verdict"] = verdict
@@ -146,6 +174,7 @@ async def analyze_snapshot(
         llm_plan=llm_plan,
         analysis=analysis_payload,
         timings=analysis.timing_dict(),
+        evaluation=evaluation_report,
     )
 
 

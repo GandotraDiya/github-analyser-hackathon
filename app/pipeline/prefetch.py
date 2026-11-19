@@ -59,7 +59,7 @@ def collect_prefetch_paths(
             candidates = _curate_paths(snapshot.tree, max_files=max_files)
         paths.extend(candidates)
 
-    if "solution_fit" in requested:
+    if "solution_fit" in requested or "documentation" in requested:
         max_files = int(fit_opts.get("max_files", 12))
         paths.extend(_curate_paths(snapshot.tree, max_files=max_files))
 

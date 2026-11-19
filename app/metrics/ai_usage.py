@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.analysis.ai_evidence import (
@@ -125,6 +126,7 @@ class AiUsageMetric(Metric):
             "code_evidence_by_package": reconciled["code_evidence_by_package"],
         }
         evidence_files = evidence.evidence_files[: int(ctx.options.get("max_evidence_files") or 12)]
+        env_names, retry = _config_signals(ctx.snapshot.file_contents)
         reasoning = _reasoning(evidence, llm_providers, verification, findings)
 
         return MetricResult(
@@ -136,6 +138,8 @@ class AiUsageMetric(Metric):
                 "ai_integration_type": integration,
                 "confidence": confidence_from_level(evidence.integration_level),
                 "evidence_files": evidence_files,
+                "env_var_names": env_names,
+                "retry_or_fallback": retry,
                 "agent_frameworks_found": agent_deps,
                 "llm_providers": llm_providers,
                 "reasoning": reasoning,
@@ -148,6 +152,25 @@ class AiUsageMetric(Metric):
                 **diagnostics,
             },
         )
+
+
+def _config_signals(file_contents: dict[str, str]) -> tuple[list[str], bool]:
+    """Env var names only. Values that look like secrets are not returned."""
+    pattern = re.compile(
+        r"""os\.getenv\(\s*['"]([A-Z][A-Z0-9_]*)['"]|os\.environ(?:\.get)?\(\s*['"]([A-Z][A-Z0-9_]*)['"]|process\.env\.([A-Z][A-Z0-9_]*)"""
+    )
+    names: list[str] = []
+    retry = False
+    for content in file_contents.values():
+        if re.search(r"\b(retry|fallback|tenacity)\b", content, re.I):
+            retry = True
+        for match in pattern.finditer(content):
+            name = next(group for group in match.groups() if group)
+            if name not in names:
+                names.append(name)
+            if len(names) >= 20:
+                return names, retry
+    return names, retry
 
 
 def _code_hits_from_evidence(evidence: AiEvidence) -> dict[str, list[str]]:
